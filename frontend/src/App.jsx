@@ -3,6 +3,8 @@ import { useRef, useState } from "react";
 import "./App.css";
 import RouteMap from "./RouteMap";
 
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
+
 const countries = ["United States"];
 
 const states = [
@@ -223,7 +225,7 @@ function App() {
         `${destination.city}, ${destination.state}, ${destination.country}`;
 
       const response = await fetch(
-        "http://127.0.0.1:8000/api/routes/analyze/",
+        `${API_BASE_URL}/api/routes/analyze/`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
