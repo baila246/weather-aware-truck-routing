@@ -27,18 +27,18 @@ def _make_cache_key(latitude, longitude):
         round(float(longitude), 4),
     )
 
-
 def _make_weather_request(params):
     """
-    Send weather requests sequentially.
-    Respect rate limits and Retry-After.
+    Send weather requests with a short, bounded retry policy.
+    Prevent long waits from exceeding the Gunicorn worker timeout.
     """
 
     global _last_request_time
 
-    retry_delays = [5, 15, 30, 60]
+    max_attempts = 2
+    request_timeout = (5, 15)
 
-    for attempt in range(len(retry_delays) + 1):
+    for attempt in range(max_attempts):
 
         try:
             with _request_lock:
@@ -53,42 +53,42 @@ def _make_weather_request(params):
                 response = requests.get(
                     WEATHER_API_URL,
                     params=params,
-                    timeout=60,
+                    timeout=request_timeout,
                 )
 
                 _last_request_time = time.monotonic()
 
             if response.status_code == 429:
 
-                if attempt == len(retry_delays):
-                    response.raise_for_status()
+                if attempt == max_attempts - 1:
+                    raise RuntimeError(
+                        "Open-Meteo rate limit exceeded. "
+                        "Please try again shortly."
+                    )
 
-                retry_after = response.headers.get(
-                    "Retry-After"
-                )
+                retry_after = response.headers.get("Retry-After")
 
                 try:
-                    delay = (
-                        float(retry_after)
-                        if retry_after
-                        else retry_delays[attempt]
-                    )
-                except ValueError:
-                    delay = retry_delays[attempt]
+                    delay = min(float(retry_after), 3) if retry_after else 2
+                except (ValueError, TypeError):
+                    delay = 2
 
                 time.sleep(delay)
                 continue
 
             response.raise_for_status()
-
             return response.json()
 
-        except requests.RequestException:
+        except requests.RequestException as error:
 
-            if attempt == len(retry_delays):
-                raise
+            if attempt == max_attempts - 1:
+                raise RuntimeError(
+                    f"Weather API request failed: {error}"
+                ) from error
 
-            time.sleep(retry_delays[attempt])
+            time.sleep(2)
+
+    raise RuntimeError("Weather API request failed after retries.")
 
 
 def fetch_weather_forecasts(locations):

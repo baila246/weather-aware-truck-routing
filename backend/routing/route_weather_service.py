@@ -90,4 +90,4 @@ def analyze_checkpoint_weather(
             "hourly_forecast": hourly_forecast,
         })
 
-        return analyzed_checkpoints
+    return analyzed_checkpoints
