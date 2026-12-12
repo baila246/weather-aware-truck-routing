@@ -1,8 +1,7 @@
-
 from datetime import timedelta
 
 from .weather_service import (
-    fetch_weather_forecast,
+    fetch_weather_forecasts,
     get_weather_at_time,
 )
 from .risk_engine import calculate_weather_risk
@@ -14,12 +13,20 @@ def analyze_checkpoint_weather(
     departure_datetime,
 ):
     """
-    Fetch weather for each checkpoint.
+    Analyze checkpoint weather using batch API requests.
 
-    Calculate:
-    1. Weather and risk at the estimated checkpoint arrival time.
+    Fetches weather forecasts in batches, then calculates:
+    1. Weather and risk at each checkpoint's arrival time.
     2. Hourly weather and risk for the next 48 hours.
     """
+
+    locations = [
+        (checkpoint["latitude"], checkpoint["longitude"])
+        for checkpoint in checkpoints
+    ]
+
+    # Fetch all checkpoint forecasts in batches.
+    forecasts = fetch_weather_forecasts(locations)
 
     analyzed_checkpoints = []
 
@@ -28,13 +35,20 @@ def analyze_checkpoint_weather(
         longitude = checkpoint["longitude"]
         arrival_time = checkpoint["arrival_time"]
 
-        # Fetch forecast for this checkpoint
-        forecast = fetch_weather_forecast(latitude, longitude)
+        cache_key = (
+            round(float(latitude), 4),
+            round(float(longitude), 4),
+        )
 
-        # Weather at the estimated checkpoint arrival time
-        weather = get_weather_at_time(forecast, arrival_time)
+        forecast = forecasts[cache_key]
 
-        # Risk at the estimated checkpoint arrival time
+        # Weather at estimated checkpoint arrival time.
+        weather = get_weather_at_time(
+            forecast,
+            arrival_time,
+        )
+
+        # Risk at estimated checkpoint arrival time.
         risk = calculate_weather_risk(
             wind_mph=weather["wind_mph"],
             rain_in_hr=weather["rain_in_hr"],
@@ -42,7 +56,7 @@ def analyze_checkpoint_weather(
             load_weight=load_weight,
         )
 
-        # Build the 0–48 hour forecast for the heatmap
+        # Preserve the existing 0–48 hour forecast.
         hourly_forecast = []
 
         for hour in range(49):
@@ -69,13 +83,11 @@ def analyze_checkpoint_weather(
                 "risk": hourly_risk,
             })
 
-        analyzed_checkpoint = {
+        analyzed_checkpoints.append({
             **checkpoint,
             "weather": weather,
             "risk": risk,
             "hourly_forecast": hourly_forecast,
-        }
+        })
 
-        analyzed_checkpoints.append(analyzed_checkpoint)
-
-    return analyzed_checkpoints
+        return analyzed_checkpoints

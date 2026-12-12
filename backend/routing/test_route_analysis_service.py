@@ -13,7 +13,7 @@ def test_route_analysis_service():
     result = analyze_routes(
         origin="Denver, Colorado",
         destination="Colorado Springs, Colorado",
-        departure_time="2026-12-10T12:00:00+00:00",
+        departure_time="2026-12-12T12:00:00+00:00",
         load_weight=25000,
         interval_miles=25,
     )

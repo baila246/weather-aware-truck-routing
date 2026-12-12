@@ -1,4 +1,3 @@
-
 from datetime import datetime
 
 from .route_service import generate_routes
@@ -7,6 +6,7 @@ from .checkpoint_service import (
     add_checkpoint_arrival_times,
 )
 from .route_weather_service import analyze_checkpoint_weather
+from .weather_service import fetch_weather_forecasts
 from .route_scoring import rank_routes
 
 
@@ -18,11 +18,11 @@ def analyze_routes(
     interval_miles=25,
 ):
     """
-    Generate alternative routes, analyze checkpoint weather,
+    Generate alternative routes, batch-fetch checkpoint weather,
     score each route, and return the recommended route.
     """
 
-    # Validate departure time
+    # Validate departure time.
     try:
         departure_datetime = datetime.fromisoformat(
             departure_time.replace("Z", "+00:00")
@@ -37,7 +37,7 @@ def analyze_routes(
             "departure_time must include a timezone."
         )
 
-    # Validate load weight
+    # Validate load weight.
     try:
         load_weight = float(load_weight)
     except (ValueError, TypeError):
@@ -51,23 +51,23 @@ def analyze_routes(
             "interval_miles must be 10, 25, or 50."
         )
 
-    # Generate route alternatives
+    # Generate alternative routes.
     route_result = generate_routes(origin, destination)
     routes = route_result["routes"]
 
     if not routes:
         raise RuntimeError("No routes were returned.")
 
-    analyzed_routes = []
+    # First generate checkpoints for every route.
+    prepared_routes = []
+    all_locations = []
 
     for route in routes:
-        # Generate checkpoints along the route
         checkpoints = generate_checkpoints(
             route,
             interval_miles=interval_miles,
         )
 
-        # Estimate arrival times
         if route["duration_hours"] <= 0:
             raise RuntimeError(
                 "Route duration must be greater than zero."
@@ -83,21 +83,38 @@ def analyze_routes(
             average_speed,
         )
 
+        prepared_routes.append({
+            "route": route,
+            "checkpoints": timed_checkpoints,
+        })
+
+        all_locations.extend([
+            (checkpoint["latitude"], checkpoint["longitude"])
+            for checkpoint in timed_checkpoints
+        ])
+
+    # Fetch weather for all route checkpoints in batches.
+    # Subsequent route-level calls reuse the cached forecasts.
+    fetch_weather_forecasts(all_locations)
+
+    analyzed_routes = []
+
+    # Analyze each route using the already-cached forecasts.
+    for item in prepared_routes:
         weather_checkpoints = analyze_checkpoint_weather(
-            timed_checkpoints,
+            item["checkpoints"],
             load_weight,
             departure_datetime,
         )
 
         analyzed_routes.append({
-            "route": route,
+            "route": item["route"],
             "checkpoints": weather_checkpoints,
         })
 
-    # Rank routes and select the best option
+    # Rank routes and select the best option.
     ranking = rank_routes(analyzed_routes)
 
-    # Prepare response
     ranked_routes = []
 
     for item in ranking["ranked_routes"]:

@@ -1,4 +1,3 @@
-
 import requests
 import time
 from datetime import datetime, timezone
@@ -7,105 +6,158 @@ from threading import Lock
 
 WEATHER_API_URL = "https://api.open-meteo.com/v1/forecast"
 
-# Cache successful forecasts for 15 minutes.
 CACHE_TTL_SECONDS = 15 * 60
 MAX_CACHE_SIZE = 256
+BATCH_SIZE = 50
 
 _weather_cache = {}
 _cache_lock = Lock()
 
 
-def fetch_weather_forecast(latitude, longitude):
-    """
-    Fetch hourly weather forecasts.
-
-    Reuse cached forecasts for 15 minutes.
-    Retry temporary API failures automatically.
-    """
-
-    cache_key = (
+def _make_cache_key(latitude, longitude):
+    return (
         round(float(latitude), 4),
         round(float(longitude), 4),
     )
 
-    # Check cache first.
+
+def fetch_weather_forecasts(locations):
+    """
+    Fetch forecasts for multiple locations using batch requests.
+
+    locations: list of (latitude, longitude) tuples.
+
+    Returns:
+        Dictionary mapping coordinate cache keys to forecasts.
+    """
+
+    forecasts = {}
+    locations_to_fetch = {}
+
+    # Check cache and remove duplicate coordinates.
     with _cache_lock:
-        cached = _weather_cache.get(cache_key)
+        for latitude, longitude in locations:
+            key = _make_cache_key(latitude, longitude)
 
-        if cached:
-            forecast, cached_at = cached
+            cached = _weather_cache.get(key)
 
-            if time.monotonic() - cached_at < CACHE_TTL_SECONDS:
-                return forecast
+            if cached:
+                forecast, cached_at = cached
 
-            del _weather_cache[cache_key]
+                if time.monotonic() - cached_at < CACHE_TTL_SECONDS:
+                    forecasts[key] = forecast
+                    continue
 
-    params = {
-        "latitude": latitude,
-        "longitude": longitude,
-        "hourly": [
-            "wind_speed_10m",
-            "rain",
-            "snowfall",
-        ],
-        "wind_speed_unit": "mph",
-        "precipitation_unit": "inch",
-        "timezone": "UTC",
-        "forecast_days": 7,
-    }
+                del _weather_cache[key]
 
-    retry_delays = [1, 2, 4]
-    last_error = None
+            locations_to_fetch[key] = key
 
-    for attempt in range(len(retry_delays) + 1):
-        try:
-            response = requests.get(
-                WEATHER_API_URL,
-                params=params,
-                timeout=20,
-            )
+    pending_locations = list(locations_to_fetch.values())
 
-            response.raise_for_status()
-            forecast = response.json()
+    # Fetch uncached locations in batches.
+    for start in range(0, len(pending_locations), BATCH_SIZE):
+        batch = pending_locations[start:start + BATCH_SIZE]
 
-            # Cache only successful responses.
-            with _cache_lock:
-                if len(_weather_cache) >= MAX_CACHE_SIZE:
-                    oldest_key = min(
-                        _weather_cache,
-                        key=lambda key: _weather_cache[key][1],
-                    )
-                    del _weather_cache[oldest_key]
+        latitudes = [str(key[0]) for key in batch]
+        longitudes = [str(key[1]) for key in batch]
 
-                _weather_cache[cache_key] = (
-                    forecast,
-                    time.monotonic(),
+        params = {
+            "latitude": ",".join(latitudes),
+            "longitude": ",".join(longitudes),
+            "hourly": "wind_speed_10m,rain,snowfall",
+            "wind_speed_unit": "mph",
+            "precipitation_unit": "inch",
+            "timezone": "UTC",
+            "forecast_days": 7,
+        }
+
+        retry_delays = [1, 2, 4]
+        last_error = None
+
+        for attempt in range(len(retry_delays) + 1):
+            try:
+                response = requests.get(
+                    WEATHER_API_URL,
+                    params=params,
+                    timeout=60,
                 )
 
-            return forecast
+                response.raise_for_status()
+                data = response.json()
 
-        except requests.RequestException as error:
-            last_error = error
+                # Open-Meteo returns a list for multiple locations.
+                if isinstance(data, dict):
+                    batch_forecasts = [data]
+                else:
+                    batch_forecasts = data
 
-            status_code = (
-                error.response.status_code
-                if error.response is not None
-                else None
-            )
+                if len(batch_forecasts) != len(batch):
+                    raise RuntimeError(
+                        "Weather API returned an unexpected "
+                        "number of location forecasts."
+                    )
 
-            retryable = (
-                status_code is None
-                or status_code in (429, 500, 502, 503, 504)
-            )
+                with _cache_lock:
+                    for key, forecast in zip(batch, batch_forecasts):
+                        forecasts[key] = forecast
 
-            if not retryable or attempt == len(retry_delays):
+                        if len(_weather_cache) >= MAX_CACHE_SIZE:
+                            oldest_key = min(
+                                _weather_cache,
+                                key=lambda item: _weather_cache[item][1],
+                            )
+                            del _weather_cache[oldest_key]
+
+                        _weather_cache[key] = (
+                            forecast,
+                            time.monotonic(),
+                        )
+
                 break
 
-            time.sleep(retry_delays[attempt])
+            except requests.RequestException as error:
+                last_error = error
 
-    raise RuntimeError(
-        f"Weather API request failed after retries: {last_error}"
-    ) from last_error
+                status_code = (
+                    error.response.status_code
+                    if error.response is not None
+                    else None
+                )
+
+                retryable = (
+                    status_code is None
+                    or status_code in (429, 500, 502, 503, 504)
+                )
+
+                if not retryable or attempt == len(retry_delays):
+                    break
+
+                time.sleep(retry_delays[attempt])
+
+        else:
+            last_error = RuntimeError("Weather request failed.")
+
+        if last_error is not None:
+            raise RuntimeError(
+                f"Weather API batch request failed: {last_error}"
+            ) from last_error
+
+    return forecasts
+
+
+def fetch_weather_forecast(latitude, longitude):
+    """
+    Fetch one forecast using the batch function.
+    Maintains compatibility with existing code.
+    """
+
+    key = _make_cache_key(latitude, longitude)
+
+    forecasts = fetch_weather_forecasts([
+        (latitude, longitude)
+    ])
+
+    return forecasts[key]
 
 
 def get_weather_at_time(forecast, arrival_time):
